@@ -1,0 +1,311 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ==================== USERS & AUTH ====================
+
+enum UserRole {
+  ADMIN
+  EDITOR
+  VIEWER
+}
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  name          String?
+  passwordHash  String
+  role          UserRole  @default(VIEWER)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  permissions   EntityPermission[]
+}
+
+enum AccessLevel {
+  FULL
+  VIEW_ONLY
+}
+
+model EntityPermission {
+  id          String      @id @default(cuid())
+  userId      String
+  entityId    String
+  accessLevel AccessLevel @default(VIEW_ONLY)
+  createdAt   DateTime    @default(now())
+
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  entity      Entity      @relation(fields: [entityId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, entityId])
+}
+
+// ==================== ENTITIES ====================
+
+enum EntityType {
+  TRUST
+  COMPANY
+  PERSONAL
+}
+
+model Entity {
+  id            String    @id @default(cuid())
+  name          String
+  type          EntityType
+  abn           String?   // Australian Business Number
+  tfn           String?   // Tax File Number (encrypted in practice)
+  taxYearEnd    Int       @default(6) // Month (6 = June for AU financial year)
+  metadata      Json?     // Custom fields
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Relationships
+  permissions       EntityPermission[]
+  assets            Asset[]
+  positions         Position[]
+  transactions      Transaction[]
+  cgtEvents         CGTEvent[]
+
+  // Entity relationships (as parent)
+  childRelationships  EntityRelationship[] @relation("ParentEntity")
+  // Entity relationships (as child)
+  parentRelationships EntityRelationship[] @relation("ChildEntity")
+
+  // Inter-entity loans
+  loansAsLender     InterEntityLoan[] @relation("LenderEntity")
+  loansAsBorrower   InterEntityLoan[] @relation("BorrowerEntity")
+}
+
+enum RelationshipType {
+  OWNS
+  BENEFICIARY
+  DIRECTOR
+}
+
+model EntityRelationship {
+  id                  String           @id @default(cuid())
+  parentEntityId      String
+  childEntityId       String
+  relationshipType    RelationshipType
+  ownershipPercentage Decimal?         @db.Decimal(5, 2) // 0.00 to 100.00
+  metadata            Json?
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
+
+  parentEntity        Entity           @relation("ParentEntity", fields: [parentEntityId], references: [id], onDelete: Cascade)
+  childEntity         Entity           @relation("ChildEntity", fields: [childEntityId], references: [id], onDelete: Cascade)
+
+  @@unique([parentEntityId, childEntityId, relationshipType])
+}
+
+// ==================== ASSETS ====================
+
+enum AssetType {
+  EQUITY
+  BOND
+  PROPERTY
+  CASH
+  LOAN
+  PRIVATE_EQUITY
+  OTHER
+}
+
+model Asset {
+  id          String    @id @default(cuid())
+  name        String
+  code        String?   // Ticker symbol or reference code
+  type        AssetType
+  currency    String    @default("AUD")
+  entityId    String
+  metadata    Json?     // Custom fields per asset type
+  isActive    Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  entity        Entity          @relation(fields: [entityId], references: [id], onDelete: Cascade)
+  positions     Position[]
+  transactions  Transaction[]
+  priceHistory  PriceHistory[]
+  cgtEvents     CGTEvent[]
+  tags          AssetTag[]
+
+  // If this asset represents an inter-entity loan
+  interEntityLoan InterEntityLoan?
+}
+
+model InterEntityLoan {
+  id              String    @id @default(cuid())
+  assetId         String    @unique
+  lenderEntityId  String
+  borrowerEntityId String
+  principalAmount Decimal   @db.Decimal(18, 2)
+  interestRate    Decimal   @db.Decimal(5, 4) // e.g., 0.0500 = 5%
+  terms           String?   // Description of loan terms
+  maturityDate    DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  asset           Asset     @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  lenderEntity    Entity    @relation("LenderEntity", fields: [lenderEntityId], references: [id])
+  borrowerEntity  Entity    @relation("BorrowerEntity", fields: [borrowerEntityId], references: [id])
+}
+
+// ==================== POSITIONS & PARCELS ====================
+
+model Position {
+  id          String    @id @default(cuid())
+  entityId    String
+  assetId     String
+  quantity    Decimal   @db.Decimal(18, 8)
+  averageCost Decimal   @db.Decimal(18, 4)
+  updatedAt   DateTime  @updatedAt
+
+  entity      Entity    @relation(fields: [entityId], references: [id], onDelete: Cascade)
+  asset       Asset     @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  parcels     Parcel[]
+
+  @@unique([entityId, assetId])
+}
+
+model Parcel {
+  id                String    @id @default(cuid())
+  positionId        String
+  acquiredDate      DateTime
+  quantity          Decimal   @db.Decimal(18, 8)
+  costBase          Decimal   @db.Decimal(18, 4) // Total cost base for this parcel
+  remainingQuantity Decimal   @db.Decimal(18, 8)
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  position          Position  @relation(fields: [positionId], references: [id], onDelete: Cascade)
+  adjustments       ParcelAdjustment[]
+  transactions      Transaction[] // Sells that used this parcel
+}
+
+model ParcelAdjustment {
+  id          String    @id @default(cuid())
+  parcelId    String
+  date        DateTime
+  amount      Decimal   @db.Decimal(18, 4) // Positive or negative adjustment
+  reason      String    // e.g., "Capital return", "Cost base adjustment"
+  createdAt   DateTime  @default(now())
+
+  parcel      Parcel    @relation(fields: [parcelId], references: [id], onDelete: Cascade)
+}
+
+// ==================== TRANSACTIONS ====================
+
+enum TransactionType {
+  BUY
+  SELL
+  TRANSFER
+  DIVIDEND
+  INTEREST
+  EXPENSE
+  CAPITAL_RETURN
+}
+
+enum TransactionStatus {
+  CONFIRMED
+  UNCONFIRMED
+}
+
+model Transaction {
+  id          String            @id @default(cuid())
+  entityId    String
+  assetId     String
+  type        TransactionType
+  status      TransactionStatus @default(CONFIRMED)
+  date        DateTime
+  quantity    Decimal           @db.Decimal(18, 8)
+  price       Decimal           @db.Decimal(18, 4)
+  fees        Decimal           @default(0) @db.Decimal(18, 4)
+  notes       String?
+  parcelId    String?           // For sells - which parcel was used
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  entity      Entity            @relation(fields: [entityId], references: [id], onDelete: Cascade)
+  asset       Asset             @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  parcel      Parcel?           @relation(fields: [parcelId], references: [id])
+  cgtEvent    CGTEvent?
+}
+
+// ==================== PRICING ====================
+
+enum PriceSource {
+  MANUAL
+  API
+  IMPORT
+}
+
+model PriceHistory {
+  id        String      @id @default(cuid())
+  assetId   String
+  date      DateTime
+  price     Decimal     @db.Decimal(18, 4)
+  currency  String      @default("AUD")
+  source    PriceSource @default(MANUAL)
+  createdAt DateTime    @default(now())
+
+  asset     Asset       @relation(fields: [assetId], references: [id], onDelete: Cascade)
+
+  @@unique([assetId, date])
+}
+
+// ==================== TAGS ====================
+
+model Tag {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  color     String   @default("#6B7280") // Hex color for display
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  assets    AssetTag[]
+}
+
+model AssetTag {
+  id        String   @id @default(cuid())
+  assetId   String
+  tagId     String
+  createdAt DateTime @default(now())
+
+  asset     Asset    @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  tag       Tag      @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@unique([assetId, tagId])
+}
+
+// ==================== CGT ====================
+
+enum CGTEventType {
+  DISPOSAL
+  TRANSFER
+  LOSS
+}
+
+model CGTEvent {
+  id              String       @id @default(cuid())
+  entityId        String
+  assetId         String
+  transactionId   String       @unique
+  eventDate       DateTime
+  eventType       CGTEventType
+  proceeds        Decimal      @db.Decimal(18, 4)
+  costBase        Decimal      @db.Decimal(18, 4)
+  capitalGain     Decimal      @db.Decimal(18, 4) // Can be negative for losses
+  discountApplied Boolean      @default(false) // 50% CGT discount for >12 months
+  discountAmount  Decimal      @default(0) @db.Decimal(18, 4)
+  financialYear   String       // e.g., "2024-25"
+  createdAt       DateTime     @default(now())
+
+  entity          Entity       @relation(fields: [entityId], references: [id], onDelete: Cascade)
+  asset           Asset        @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  transaction     Transaction  @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+}

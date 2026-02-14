@@ -1,0 +1,18 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npx create-next-app@latest portfolio-tracker --typescript --tailwind --eslint --app --src-dir --import-alias \"@/*\" --use-npm --no-turbopack)",
+      "Bash(cd:*)",
+      "Bash(npm install tailwindcss postcss autoprefixer @prisma/client next-auth bcryptjs recharts date-fns)",
+      "Bash(npm install @radix-ui/react-slot @radix-ui/react-label @radix-ui/react-select @radix-ui/react-dialog @radix-ui/react-dropdown-menu @radix-ui/react-tabs @radix-ui/react-separator @radix-ui/react-avatar)",
+      "Bash(pkill:*)",
+      "Bash(tree:*)",
+      "Bash(wc:*)",
+      "Bash(find:*)",
+      "Bash(npm test:*)",
+      "Bash(lsof:*)",
+      "Bash(npx tsc --noEmit)",
+      "Bash(grep:*)"
+    ]
+  }
+}
